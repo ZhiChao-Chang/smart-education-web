@@ -1,0 +1,10 @@
+{
+  "name": "sail-watch",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "node connect.mjs",
+    "test": "node --test tests/watch.test.js"
+  },
+  "devDependencies": {"esptool-js": "0.7.1"}
+}

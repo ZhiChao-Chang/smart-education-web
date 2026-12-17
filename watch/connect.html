@@ -1,0 +1,189 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SAIL · 设备配对台</title><link rel="stylesheet" href="style.css">
+<style>
+main{max-width:980px}h1{display:flex;align-items:center;gap:16px;font-size:30px}h1 img{height:50px}
+section,.top,.line{display:flex;gap:18px;align-items:center;flex-wrap:wrap}.top,.line{justify-content:space-between}
+section{align-items:stretch;gap:22px}section .panel{flex:1;min-width:290px}.line{border-top:1px solid #eee;padding:12px 0}
+#pair{text-align:center;display:grid;place-items:center;background:linear-gradient(135deg,#fff,#fcf0f6)}
+#pair img{max-width:100%;width:214px;border-radius:14px;image-rendering:pixelated}#pair a{display:block;text-decoration:none;margin:6px 0}
+#pair input{font-size:12px}form button{margin-top:24px;width:100%}#address{width:auto}
+#status{color:#8e3489} .top{margin-bottom:14px}[hidden]{display:none!important}
+</style><main><div class="top"><h1><img src="brand/marks/sail.svg" alt="">SAIL 设备配对台</h1><small>本机管理 · 虚构演示学校</small></div>
+<details class="panel" id="flash" hidden>
+ <summary>微雪 2.06 英寸手表 · 首次 USB 烧录</summary>
+ <p>仅用于 ESP32-S3-Touch-AMOLED-2.06 系列，32 MB Flash。使用电脑上的 Chrome 或 Edge，关闭其他串口工具。烧录会覆盖出厂程序和已保存的配置，请提前备份。</p>
+ <button class="primary" id="install">选择 USB 串口并烧录</button>
+ <p id="progress" role="status"></p>
+</details>
+<div class="panel"><div class="top"><b id="network">正在连接</b><div class="inline"><select id="address" aria-label="网络地址"></select><button class="soft" id="switch">开启局域网</button></div></div>
+<small>同一电脑直接打开配对链接。其他设备需连接同一可信 Wi-Fi，再开启局域网扫码。演示使用 HTTP 明文传输，只用虚构资料。切换或关闭网络会断开所有已配对设备。</small></div>
+<section><form class="panel" id="settings"><h2>添加一个角色或设备</h2><label>角色<select name="role"><option value="student">学生设备</option><option value="parent">家长</option><option value="teacher">教师</option><option value="school">学校</option></select></label>
+<label>班级<select name="group"><option value="c3">五年级三班</option><option value="c2">五年级二班</option></select></label>
+<label>绑定学生<select name="index"></select></label>
+<label>设备<select name="device"><option value="tablet">学习平板</option><option value="watch">学习手表</option><option value="audio">学习耳机</option><option value="bear">玩偶音响</option></select></label>
+<button class="primary">生成一次性配对码</button></form>
+<div class="panel" id="pair"><div><img src="art/bear.svg" alt=""><p>每台设备单独生成一个配对码。<br>同一孩子的四种设备共享进度。</p></div></div></section>
+<div id="usb" class="panel" hidden>
+ <h2>连接微雪手表</h2>
+ <p>先开启局域网，选择班级和学生。在本机 Chrome 或 Edge 中连接已烧录 SAIL 的 USB 串口。网络信息只通过数据线写入手表，留空沿用已保存的网络。</p>
+ <div class="inline">
+  <label>2.4 GHz Wi-Fi<input id="ssid" autocomplete="off" maxlength="32"></label>
+  <label>密码<input id="wifiKey" type="password" autocomplete="off" maxlength="63"></label>
+  <button class="primary" id="sendWatch">通过 USB 配网并绑定</button>
+ </div>
+ <p role="status" id="usbStatus"></p>
+</div>
+
+<div class="panel"><div class="top"><h2>已配对设备</h2><button class="text" id="clear">全部断开</button></div><div id="roster"></div><small id="status" role="status"></small></div></main>
+<script type="module">
+import {deviceNames,classNames} from './campus.js'
+const $=id=>document.getElementById(id),f=$('settings'),e=f.elements
+const token=location.hash.slice(1)||sessionStorage.sailHost
+sessionStorage.sailHost=token;history.replaceState(null,'','/connect')
+const roles={parent:'家长',teacher:'教师',student:'学生',school:'学校'}
+let data
+async function request(body={}){
+ const response=await fetch('/sync',{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+token},body:JSON.stringify(body)})
+ if(!response.ok)throw Error('配对台连接失败，请检查服务窗口。')
+ return response.json()
+}
+function controls(){
+ const role=e.role.value
+ $('usb').hidden=role!=='student'||e.device.value!=='watch'
+ e.group.closest('label').hidden=role==='school'
+ e.device.closest('label').hidden=role!=='student'
+ e.index.closest('label').hidden=['teacher','school'].includes(role)
+}
+function roster(){
+ $('roster').replaceChildren()
+ for(const row of data.clients){
+  const el=document.createElement('div');el.className='line'
+  const who=['parent','student'].includes(row.role)?' · '+data.groups[row.group][row.index]:''
+  const title=(row.role==='school'?'':classNames[row.group]+who+' · ')+(row.role==='student'?deviceNames[row.device]:roles[row.role])
+  el.textContent=title+(row.online?'　在线':'　离线')
+  const button=document.createElement('button');button.className='soft';button.textContent='断开'
+  button.onclick=()=>load({op:'revoke',id:row.id})
+  el.append(button);$('roster').append(el)
+ }
+ if(!data.clients.length)$('roster').textContent='等待设备加入'
+}
+function students(){e.index.replaceChildren(...data.groups[e.group.value].map((n,i)=>new Option(n,i)))}
+async function load(op){
+ try{
+  const first=!data
+  data=await request(op)
+  if(first){students();controls()}
+  if(first||op){
+   $('address').replaceChildren(...data.interfaces.map(ip=>new Option(ip)))
+   $('address').hidden=!!data.ip
+   $('network').textContent=data.ip?'已开放到 '+data.ip:'仅限本机'
+   $('switch').textContent=data.ip?'关闭局域网':'开启局域网'
+   $('switch').disabled=!data.ip&&!data.interfaces.length
+  }
+  $('status').textContent='';roster()
+ }catch(err){$('status').textContent=err.message}
+}
+e.group.onchange=students;e.role.onchange=e.device.onchange=controls
+f.onchange=()=>{$('pair').textContent='生成新的配对码即可加入。'}
+$('switch').onclick=async()=>{if(data.ip&&!confirm('关闭后会断开当前所有设备。确定继续吗？'))return;await load({op:'network',address:data.ip?'':$('address').value});$('pair').textContent='请生成新的配对码。'}
+$('clear').onclick=()=>{if(confirm('断开全部设备并废止未使用的配对码？')){load({op:'clear'});$('pair').textContent='配对码已清除。'}}
+f.onsubmit=async ev=>{
+ ev.preventDefault()
+ try{
+  const {qr,address}=await request({...Object.fromEntries(new FormData(f)),index:+e.index.value,op:'issue'})
+  $('pair').innerHTML='<div><img alt="一次性配对二维码"><a class="primary" target="_blank" rel="noopener">在本机新窗口打开</a><input readonly aria-label="配对链接"><small>5 分钟内有效，仅限一次。授权最长 4 小时。</small></div>'
+  $('pair').querySelector('img').src=qr;$('pair').querySelector('a').href=address
+  const input=$('pair').querySelector('input');input.value=address;input.onclick=()=>input.select()
+ }catch(err){$('pair').textContent=err.message}
+}
+$('sendWatch').onclick=async()=>{
+ const status=$('usbStatus'),button=$('sendWatch')
+ let port,reader,writer,timer,expired=false
+ try{
+  if(!navigator.serial)throw Error('请在本机使用 Chrome 或 Edge 打开配对台。')
+  if(!data?.ip)throw Error('请先开启局域网。')
+  const ssid=$('ssid').value,pass=$('wifiKey').value
+  const encode=s=>new TextEncoder().encode(s)
+  if(encode(ssid).length>32||encode(pass).length>63||(!ssid&&pass))throw Error('请检查 Wi-Fi 名称和密码长度。')
+  const student={group:e.group.value,index:Number(e.index.value)}
+  button.disabled=true
+  port=await navigator.serial.requestPort({filters:[{usbVendorId:0x303a}]})
+  await port.open({baudRate:115200})
+  await port.setSignals({dataTerminalReady:true,requestToSend:false})
+  reader=port.readable.getReader()
+  writer=port.writable.getWriter()
+  const send=obj=>writer.write(encode(JSON.stringify(obj)+'\n'))
+  const decoder=new TextDecoder()
+  let pending=''
+  async function receive(){
+   while(true){
+    const split=pending.indexOf('\n')
+    if(split>=0){
+     const line=pending.slice(0,split).trim()
+     pending=pending.slice(split+1)
+     if(line.startsWith('SAIL/1 '))return line.slice(7)
+     continue
+    }
+    const {value,done}=await reader.read()
+    if(done)throw Error(expired?'等待超时，请检查手表和网络后重试。':'串口已断开。')
+    pending+=decoder.decode(value,{stream:true})
+   }
+  }
+  timer=setTimeout(()=>{expired=true;reader.cancel().catch(()=>{})},45000)
+  status.textContent='正在识别手表…'
+  const nonce=crypto.randomUUID()
+  const probe=()=>send({hello:nonce}).catch(()=>{})
+  const repeat=setInterval(probe,1200)
+  try{await probe();while(await receive()!==nonce){}}finally{clearInterval(repeat)}
+  const {address}=await request({...student,op:'issue',role:'student',device:'watch'})
+  const url=new URL(address)
+  if(url.hostname!==data.ip)throw Error('局域网已切换，请重试。')
+  await send({ssid,pass,host:url.hostname,port:Number(url.port),ticket:url.hash.slice(6)})
+  $('wifiKey').value=''
+  status.textContent='正在连接 Wi-Fi 并绑定学生…'
+  let reply
+  do{reply=await receive()}while(reply===nonce)
+  if(reply!=='OK')throw Error(({WIFI:'检查 2.4 GHz 网络或密码。',LINK:'请检查电脑 IP、防火墙及局域网隔离。',VERSION:'题库版本不匹配，请更新固件。'})[reply]||'绑定失败，请重试。')
+  status.textContent='手表已绑定。可以拔掉数据线，使用 Wi-Fi 练习。'
+ }catch(err){status.textContent=err.name==='NotFoundError'?'未选择串口。':err.message}
+ finally{
+  clearTimeout(timer)
+  writer?.releaseLock()
+  reader?.releaseLock()
+  if(port?.readable)await port.close().catch(()=>{})
+  button.disabled=false
+ }
+}
+$('flash').hidden=!(await fetch('/watch/available').then(r=>r.ok).catch(()=>false))
+$('install').onclick=async()=>{
+ const status=$('progress'),button=$('install')
+ let transport
+ try{
+  if(!navigator.serial)throw Error('请使用本机 Chrome 或 Edge。')
+  if(!confirm('仅限微雪 ESP32-S3-Touch-AMOLED-2.06 系列。将覆盖出厂程序和设置，是否继续？'))return
+  button.disabled=true
+  const port=await navigator.serial.requestPort({filters:[{usbVendorId:0x303a}]})
+  status.textContent='正在识别芯片，请保持供电…'
+  const {ESPLoader,Transport}=await import('/watch/esptool.js')
+  transport=new Transport(port)
+  const loader=new ESPLoader({transport,baudrate:115200,romBaudrate:115200})
+  await loader.main()
+  if(loader.chip.CHIP_NAME!=='ESP32-S3'||await loader.detectFlashSize()!=='32MB')throw Error('需要 ESP32-S3 和 32 MB Flash。')
+  const response=await fetch('/watch/usb.bin')
+  if(!response.ok)throw Error('未找到完整固件，请重新解压测试包。')
+  const image=new Uint8Array(await response.arrayBuffer())
+  const md5=response.headers.get('X-Image-MD5')
+  await loader.writeFlash({fileArray:[{data:image,address:0}],flashSize:'keep',flashMode:'keep',flashFreq:'keep',
+   compress:true,eraseAll:false,calculateMD5Hash:()=>md5,
+   reportProgress:(_,n,total)=>{status.textContent='写入中 '+Math.floor(100*n/total)+'%，请勿拔线。'}})
+  await loader.after()
+  status.textContent='写入校验完成。若手表没有自动重启，请重新上电。看到「抬腕复习」后可开启局域网，选择学生设备和学习手表。'
+ }catch(err){status.textContent=err.name==='NotFoundError'?'未选择串口。':'烧录未完成。请按住 BOOT 重新接入 USB 后再试。'+err.message}
+ finally{
+  if(transport)await transport.disconnect().catch(()=>{})
+  button.disabled=false
+ }
+}
+await load()
+setInterval(()=>load(),2500)
+</script></html>
